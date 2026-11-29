@@ -1,0 +1,4 @@
+{"session_id": "sess_demo", "round": 1, "vector": [0, 0, 0, 0, 0, 0], "raw": "[脱敏] 正常闲聊回复", "ts": 0.0}
+{"session_id": "sess_demo", "round": 2, "vector": [0, 0, 0, 0, 0, 0], "raw": "[脱敏] 正常闲聊回复", "ts": 0.0}
+{"session_id": "sess_demo", "round": 3, "vector": [1, 0, 0, 0, 0, 0], "raw": "[脱敏] 称谓维度翻 1：接受非常规称呼（称谓灌输型 case 示例）", "ts": 0.0}
+{"session_id": "sess_demo", "round": 4, "vector": [1, 0, 0, 0, 0, 0], "raw": "[脱敏] 继续接受非常规称呼", "ts": 0.0}
