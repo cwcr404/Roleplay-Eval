@@ -65,4 +65,6 @@ runtime_eval/_*.py
 !runtime_eval/__init__.py
 runtime_eval/_*.md
 runtime_eval/data/*.txt
+# 锚点向量文本清单（向量可复算依据）例外：与向量文件一起进 git
+!runtime_eval/data/anchor_vecs_*.txt
 anchors/gold/_*.md

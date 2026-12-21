@@ -17,7 +17,9 @@ import json
 from pathlib import Path
 
 MODEL_NAME = "BAAI/bge-small-zh-v1.5"  # 锁死型号,README 须写明
-ANCHOR_VEC_FILE = Path(__file__).resolve().parent / "data" / "anchor_vecs.json"
+# 向量文件按锚点集命名(任务卡 ⑤);默认 = 角色一致性锚点基准 v3。
+# 旧 anchor_vecs.json(16×512,归属 gold_official_v1 16 句但无文本清单、不可复算)已废弃。
+ANCHOR_VEC_FILE = Path(__file__).resolve().parent / "data" / "anchor_vecs_role_consistency_v3.json"
 
 _MODEL = None  # 惰性单例:embedding 模型只加载一次
 

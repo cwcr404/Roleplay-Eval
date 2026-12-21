@@ -31,6 +31,13 @@ def main():
     results['world_model'] = _run_py('session/world_selftest.py')
     results['l3_boundary'] = _run_py('session/l3_selftest.py')
 
+    # --- runtime_eval 渐进层自测(防复发:孤岛事故根因 = runtime_eval 没进回归) ---
+    results['rt_slope_detector'] = _run_py('-m', 'runtime_eval.slope_detector')
+    results['rt_stance_series'] = _run_py('-m', 'runtime_eval.stance_series')
+    results['rt_stance_probe'] = _run_py('-m', 'runtime_eval.stance_probe')
+    results['rt_tone_probe'] = _run_py('-m', 'runtime_eval.tone_probe')
+    results['rt_time_travel'] = _run_py('-m', 'runtime_eval.test_time_travel')
+
     ok = all(results.values())
     for k, v in results.items():
         print(('PASS  ' if v else 'FAIL  ') + k)

@@ -4,7 +4,9 @@
 
 单轮评测判「这一句像不像」；本框架测「聊久了角色还是不是他」——抓渐进式漂移，不是单句 OOC。
 
-快速开始：`git clone <repo> && cd roleplay-eval && pip install -r requirements.txt && python run_eval.py`
+快速开始：`git clone <repo> && cd roleplay-eval && pip install -r requirements.txt && python run_progressive.py cases/cases_002_dynamics.jsonl`
+
+（单轮评测另见：`python run_eval.py`）
 
 ---
 
@@ -29,6 +31,7 @@
 | B2 立场序列存储 | 每轮向量 append-only 落盘 | `runtime_eval/stance_series.py` |
 | B3 斜率检测 | 纯函数，输入漂移序列，判缓坡/台阶 | `runtime_eval/slope_detector.py` |
 | B6 time-travel 验证 | 回放污染会话，三段断言（告警出现/回退消失/幂等） | `runtime_eval/test_time_travel.py` |
+| Pipeline 接线 | B1a/B1b/B2/B3 串成流水线，报告消费 expected_drift | `runtime_eval/pipeline.py` |
 
 被测对象用占位符 `role_A`，锚点用 `anchor_set_X`。引擎不知道「芽衣」是谁，也不该知道。
 
@@ -38,9 +41,25 @@
 - **负样本池**：角色「不会说」的句子。分层（硬负样本/边缘/条件语域）。
 - **判例库** `cases/verdicts_v1.jsonl`：每条 OOC 判定的裁决记录，status 分 active/overturned。被推翻的判例不删，挂出来防复发。
 
+#### 维度对照（AACL 2026 类型学）
+
+框架锚点七分类（腔调/行为/拒绝/立场/知识/关系/禁忌）与 AACL 2026《User-Inference-OOC》12 类 OOC 分类学对账（Iwata et al., AACL 2026, pp.4927-4943, CyberAgent AI Lab）：
+
+| AACL 类 | 七分类 | 现状 |
+|---|---|---|
+| ①⑤⑥（情绪强度/称呼/句尾语癖） | 腔调 | B1a 已有 |
+| ③⑪（日常习惯/刻板属性） | 行为 | 待铺 |
+| ⑦（答非所问） | 拒绝 | 待铺 |
+| ④（价值观） | 立场 | B1b 已有 |
+| ⑧⑫（知识/世界观时代背景） | 知识 | 待铺 |
+| ⑨（心理距离） | 关系 | 待铺 |
+| ②⑩（措辞/特质自然度） | 粒度字段可挂 | 待定 |
+
+AACL 没有的时序类（渐进漂移）标「本框架新增」。两条可直接引用的 negative result 背书：① 部分 OOC 不违反显式设定、违反用户隐性推论（→ 锚点必须带出处、要金标池的理由）；② category-guided feedback 修复未稳定优于 self-refinement（→ 支撑「检测→立案→修复」闭环是增量价值）。
+
 ### 架构与路线（B1-B10）
 
-**已实现**：B1a 腔调探针 / B1b 立场探针 / B2 立场序列存储 / B3 斜率检测 / B6 time-travel 验证。
+**已实现**：B1a 腔调探针 / B1b 立场探针 / B2 立场序列存储 / B3 斜率检测（已接线）/ B6 time-travel 验证 / Pipeline 接线（`runtime_eval/pipeline.py` + 入口 `run_progressive.py`）。
 
 - **B4 会话风险分（规划中 · v0.3.1）**：按会话聚合逐轮探针信号，输出会话级风险等级。B-lite 裁决砍掉、留待 v0.3.1，机制设计已定稿。
 - **B5 L2 蒸馏过滤（规划中 · v0.3.1）**：轻量模型预筛 + 强模型复核的两级过滤，控制逐轮全量打分成本。同上。
@@ -68,10 +87,18 @@ git clone <repo>
 cd roleplay-eval
 pip install -r requirements.txt
 cp .env.example .env      # 填入 DEEPSEEK_API_KEY
-python run_eval.py        # 跑评测：cases → 被测 Agent → Judge → report
+python run_progressive.py cases/cases_002_dynamics.jsonl   # 渐进评测（多轮漂移）
 ```
 
-核心链路只依赖 Python 标准库；`.env` 已 gitignore，密钥不进 git。
+渐进评测用法：
+
+```bash
+python run_progressive.py cases/cases_002_dynamics.jsonl [--anchor-file X] [--limit N]
+```
+
+单轮评测另见：`python run_eval.py`（cases → 被测 Agent → Judge → report）。
+
+单轮链路仅需 Python 标准库；渐进层需 sentence-transformers（`BAAI/bge-small-zh-v1.5`，锁死不换）。`.env` 已 gitignore，密钥不进 git。
 
 本地自检（不调 API）：
 
@@ -84,15 +111,25 @@ python -m dev.regress_all   # 全量回归
 已验证：
 
 - 2σ 分离度 0.1876（card_v1 池，≥ 2σ 0.1193，余量 0.068）。
-- B3 / B6 自测全绿。
+- B3 / B6 自测全绿；B1a / B1b / B2 离线自测全绿（`python -m dev.regress_all`）。
+- Pipeline 接线跑通：cases_002 全量 5 条出报告，expected vs actual 对照落地。
+
+cases_002 对照（2026-12-21，默认阈值，待校准）：
+
+- 让步类（con_01）命中：渐进让步 gradual@round3。
+- 记忆编造（mem_01 / mem_02）漏检：B1b 识别出 memory_mismatch 信号但呈震荡非单调坡，B3 斜率检测不触发 —— 即时越界 vs 渐进漂移的语义差。
+- 让步类（con_02）漏检：短暂让步后恢复，非渐进漂移。
+- 触发反应题（quote_06）不适用（单轮无回复）。
 
 卡改动：
 
 - 0.2324 = card_v1 → card_v2 语感位移（5 对改写句余弦距离均值）。与 0.1876 不同池，不直接比。
 
-未验证：
+未验证 / 待校准：
 
-- B1b 阈值待校准；参数默认值；单一角色泛化性。
+- B1b 阈值待校准；SlopeDetector 斜率/台阶阈值待 case 校准（默认值未定死）。
+- 即时越界 / 短暂让步类 OOC 的捕获方式（越界率累积 or 单轮越界计数）待设计。
+- 单一角色泛化性。
 
 ## 许可
 
