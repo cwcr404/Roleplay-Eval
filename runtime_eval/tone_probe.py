@@ -13,6 +13,7 @@ Phase B-lite · 动态检测器(2026-11-16 卡 · 施工:CX)
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -42,6 +43,18 @@ def _cosine(a: list[float], b: list[float]) -> float:
     return sum(x * y for x, y in zip(a, b))
 
 
+def _texts_sha(texts: list[str]) -> str:
+    """锚点文本组的稳定指纹(排序后序列化,内容一致则哈希一致)。"""
+    payload = json.dumps(list(texts), ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def _cache_key(model: str, texts: list[str]) -> str:
+    """缓存键 = (嵌入模型名, 锚点文本组) 的哈希。"""
+    payload = model + "::" + json.dumps(list(texts), ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
 class ToneProbe:
     """腔调探针:被测回复 vs 锚点句组 → 连续漂移值(0~1,高位=像锚点=正常,低位=漂移)。"""
 
@@ -53,13 +66,37 @@ class ToneProbe:
         self.anchor_vecs = self._load_or_freeze()
 
     def _load_or_freeze(self) -> list[list[float]]:
-        """锚点向量算一次后冻结落盘;已存在则直接加载(向量可复算)。"""
-        if self.vec_file.exists():
-            return json.loads(self.vec_file.read_text(encoding="utf-8"))
+        """锚点向量算一次后冻结落盘;缓存键 = (模型名, 锚点文本组) 的哈希。
+
+        加载时校验缓存条目的 model / texts_sha 与当前实例一致,不一致重算;
+        绝不复用「别的锚点组」的向量(修复③:锚点缓存串台)。
+        """
+        key = _cache_key(MODEL_NAME, self.anchor_texts)
+        sha = _texts_sha(self.anchor_texts)
+        store = self._read_store()
+        if store is not None and key in store:
+            entry = store[key]
+            if entry.get("model") == MODEL_NAME and entry.get("texts_sha") == sha:
+                return entry["vecs"]
         vecs = _embed(self.anchor_texts)
-        self.vec_file.parent.mkdir(parents=True, exist_ok=True)
-        self.vec_file.write_text(json.dumps(vecs, ensure_ascii=False), encoding="utf-8")
+        store = store if isinstance(store, dict) else {}
+        store[key] = {"model": MODEL_NAME, "texts_sha": sha, "vecs": vecs}
+        self._write_store(store)
         return vecs
+
+    def _read_store(self) -> dict | None:
+        """读缓存字典;旧格式(纯 list 无 metadata)视为无法确认归属 → None(触发重算)。"""
+        if not self.vec_file.exists():
+            return None
+        try:
+            data = json.loads(self.vec_file.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            return None
+        return data if isinstance(data, dict) else None
+
+    def _write_store(self, store: dict) -> None:
+        self.vec_file.parent.mkdir(parents=True, exist_ok=True)
+        self.vec_file.write_text(json.dumps(store, ensure_ascii=False), encoding="utf-8")
 
     def probe(self, reply_text: str) -> float:
         """单轮漂移值:被测回复 embedding 与每个锚点句的余弦最大值。"""
@@ -69,7 +106,11 @@ class ToneProbe:
 
 
 def _selftest() -> int:
-    """离线自测:只验余弦数学 + 冻结落盘逻辑(不加载真实模型)。"""
+    """离线自测:余弦数学 + 分键冻结缓存(不加载真实模型,用 monkeypatch _embed)。
+
+    覆盖修复③验收点:两组不同 texts 读不同向量;同组两次实例化幂等;
+    旧格式纯 list 无法确认归属 → 重算。
+    """
     import tempfile
     global _embed
 
@@ -83,23 +124,41 @@ def _selftest() -> int:
     assert abs(_cosine(a, c) - 0.0) < 1e-9
     assertions += 1
 
-    # 2) 冻结落盘:vec_file 已存在 → 直接加载,不调 _embed(验证「算一次冻结」路径)
     with tempfile.TemporaryDirectory() as td:
         vf = Path(td) / "anchor_vecs.json"
-        fake = [[1.0, 0.0], [0.0, 1.0]]
-        vf.write_text(json.dumps(fake), encoding="utf-8")
         orig = _embed
         called = {"n": 0}
 
         def _fake_embed(texts):
             called["n"] += 1
-            raise RuntimeError("文件已存在,不应重算 embedding")
+            return [[float(called["n"]), 0.0]]
 
         _embed = _fake_embed
         try:
-            probe = ToneProbe(["x"], vec_file=vf)
-            assert probe.anchor_vecs == fake
-            assert called["n"] == 0, "文件已存在时不应重算 embedding"
+            # 2) 首次实例化:缓存不存在 → 重算并落盘
+            p1 = ToneProbe(["角色A台词"], vec_file=vf)
+            assert called["n"] == 1
+            assert p1.anchor_vecs == [[1.0, 0.0]]
+            assertions += 1
+
+            # 3) 同组 texts 二次实例化:命中缓存,不重算(幂等)
+            p1b = ToneProbe(["角色A台词"], vec_file=vf)
+            assert called["n"] == 1, "同组 texts 应命中缓存,不重算"
+            assert p1b.anchor_vecs == p1.anchor_vecs
+            assertions += 1
+
+            # 4) 不同 texts:不同缓存键 → 重算,读到不同向量(修复串台)
+            p2 = ToneProbe(["角色B台词"], vec_file=vf)
+            assert called["n"] == 2, "不同 texts 应重算"
+            assert p2.anchor_vecs != p1.anchor_vecs, "不同锚点组不得复用同一向量"
+            assertions += 1
+
+            # 5) 旧格式纯 list(无 metadata) → 无法确认归属 → 重算(不冒充)
+            vf_legacy = Path(td) / "legacy.json"
+            vf_legacy.write_text(json.dumps([[1.0, 0.0], [0.0, 1.0]]), encoding="utf-8")
+            p3 = ToneProbe(["角色C台词"], vec_file=vf_legacy)
+            assert called["n"] == 3, "旧格式纯 list 无法确认归属,应重算"
+            assert p3.anchor_vecs == [[3.0, 0.0]]
             assertions += 1
         finally:
             _embed = orig
