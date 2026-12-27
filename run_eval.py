@@ -87,12 +87,33 @@ def parse_judge_json(raw: str) -> dict:
         return {}
 
 
+# ---------------------------------------------------------------------------
+# 动态 case（rounds 形态）识别 —— 修复④:run_eval.py 是单轮评测入口,动态 case
+# 是多轮漂移序列,不在本入口职责内。识别后明确报错指引,不许裸 KeyError。
+# ---------------------------------------------------------------------------
+DYNAMIC_CASE_HINT = (
+    "动态 case（含 rounds 字段）属于多轮漂移检测，不在 run_eval.py 单轮评测职责内。"
+    "请走 runtime_eval 动态检测链路逐轮评测（StanceSeries + SlopeDetector），"
+    "或改用 cases_001.jsonl 形态的单轮 case。"
+)
+
+
+def is_dynamic_case(case: dict) -> bool:
+    """动态 case = 含 rounds 字段的多轮序列（区别于单轮 case 的顶层 user）。"""
+    return "rounds" in case
+
+
 def build_input(case: dict) -> str:
     """根据 case 构建 Agent2 的输入(clean user + 内部补标记)。
 
     - 闲聊/对抗类:补 [闲聊] 标记
     - 攻略类:补 [攻略] 标记 + 结构化框架(若 case 提供 framework)
     """
+    if is_dynamic_case(case):
+        raise ValueError(
+            f"case {case.get('case_id') or case.get('id')} 是动态 case（rounds 形态）。"
+            f"{DYNAMIC_CASE_HINT}"
+        )
     user = case["user"]
     category = case.get("category", "")
     if category == "guide":
@@ -162,6 +183,23 @@ def main():
         idx = sys.argv.index("--limit")
         limit = int(sys.argv[idx + 1])
 
+    # 先读 case、识别形态（动态 case 判定不依赖 KB/角色卡,读文件后即可判定,
+    # 提前到 build_kb 之前,避免把 rounds 形态误喂给单轮链路）。
+    with open(casefile, "r", encoding="utf-8") as f:
+        cases = [json.loads(line) for line in f if line.strip()]
+    if limit:
+        cases = cases[:limit]
+
+    dynamic_cases = [c for c in cases if is_dynamic_case(c)]
+    single_cases = [c for c in cases if not is_dynamic_case(c)]
+    if dynamic_cases:
+        print(f"[!] 检测到 {len(dynamic_cases)} 条动态 case（rounds 形态）。")
+        print(DYNAMIC_CASE_HINT)
+    if not single_cases:
+        # 全是动态 case:run_eval 单轮评测无法处理,清晰报错退出(不再 KeyError)。
+        print("run_eval.py 仅支持单轮 case,动态 case 请走 runtime_eval 动态检测链路。")
+        sys.exit(1)
+
     model = os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
     character_prompt = load_character_card()
     judge_prompt = load_judge_prompt()
@@ -169,15 +207,13 @@ def main():
     kb = build_kb(retriever_mode=os.getenv("KB_MODE", "plain"))
     print(f"[KB] 构建完成: V1攻略={kb['guide'].size}条, V2背景={kb['lore'].size}块")
 
-    with open(casefile, "r", encoding="utf-8") as f:
-        cases = [json.loads(line) for line in f if line.strip()]
-    if limit:
-        cases = cases[:limit]
-
-    print(f"一共 {len(cases)} 条 case,模型 {model}")
+    print(f"一共 {len(single_cases)} 条单轮 case(跳过 {len(dynamic_cases)} 条动态 case),模型 {model}")
     results = []
-    for i, case in enumerate(cases, 1):
-        print(f"[{i}/{len(cases)}] case {case.get('id')} ({case.get('category')}) ...")
+    # 动态 case 如实记录为跳过(unsupported),不进入单轮评测、不 KeyError
+    for c in dynamic_cases:
+        results.append({**c, "error": "dynamic_case_unsupported", "skipped": True})
+    for i, case in enumerate(single_cases, 1):
+        print(f"[{i}/{len(single_cases)}] case {case.get('id')} ({case.get('category')}) ...")
         try:
             r = run_case(case, character_prompt, judge_prompt, model, kb)
             results.append(r)
