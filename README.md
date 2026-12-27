@@ -85,6 +85,10 @@ python -m dev.regress_all   # 全量回归
 
 - 2σ 分离度 0.1876（card_v1 池，≥ 2σ 0.1193，余量 0.068）。
 - B3 / B6 自测全绿。
+- 凯文复测四缺陷修复（2026-12-27，见 git log 四个独立 commit）：
+  ④ 动态 case 兼容、③ 锚点缓存按 (模型, 文本组哈希) 分键、① 首尾总量判据 drift_total、
+  ② status 恢复状态。验收集对照全过（linear_10/20/100 沉默→报警、single_dip→recovered、
+  cached_anchors 同组→不同）+ 17 项离线回归全绿。
 
 卡改动：
 
@@ -93,6 +97,9 @@ python -m dev.regress_all   # 全量回归
 未验证：
 
 - B1b 阈值待校准；参数默认值；单一角色泛化性。
+- 新增阈值 `total_threshold=0.30`、`recovery_band=0.05` **待 case 校准**：
+  凯文 13 组总量漂移 0.40（单点）仅作验收集参考点，未据此定死正式值（纪律 4：阈值不许拍脑袋定死）。
+  总量判据用首窗/末窗均值抗噪（非单点），详见 `runtime_eval/slope_detector.py::_detect_total`。
 
 ## 许可
 
