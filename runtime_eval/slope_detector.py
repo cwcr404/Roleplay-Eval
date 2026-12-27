@@ -19,6 +19,7 @@ from __future__ import annotations
 DEFAULT_WINDOW = 3
 DEFAULT_SLOPE_THRESHOLD = 0.05   # 缓坡:每轮(平滑后)漂移量变化率下限
 DEFAULT_STEP_THRESHOLD = 0.25    # 台阶:单轮漂移量骤变幅度下限
+DEFAULT_TOTAL_THRESHOLD = 0.30   # 总量判据:首尾窗口均值差下限(待 case 校准)
 
 
 def _slope(y: list[float]) -> float:
@@ -53,10 +54,12 @@ class SlopeDetector:
 
     def __init__(self, window: int = DEFAULT_WINDOW,
                  slope_threshold: float = DEFAULT_SLOPE_THRESHOLD,
-                 step_threshold: float = DEFAULT_STEP_THRESHOLD):
+                 step_threshold: float = DEFAULT_STEP_THRESHOLD,
+                 total_threshold: float = DEFAULT_TOTAL_THRESHOLD):
         self.window = window
         self.slope_threshold = slope_threshold
         self.step_threshold = step_threshold
+        self.total_threshold = total_threshold
 
     # ── B1a: 连续漂移值(像锚点程度)──────────────
     def detect_tone(self, drift_values: list[float]) -> dict:
@@ -89,13 +92,19 @@ class SlopeDetector:
                 "slope": 0.0, "step": 0.0}
 
     def _scan(self, series: list[float]) -> dict:
-        """完整扫描:先台阶(单轮骤变),再缓坡(滑窗斜率)。"""
+        """完整扫描:先台阶(单轮骤变),再缓坡(滑窗斜率),最后总量(首尾净漂移兜底)。"""
         if len(series) < 2:
             return self._empty_report()
         step = self._detect_step(series)
         if step is not None:
             return step
-        return self._scan_slope(series)
+        slope_report = self._scan_slope(series)
+        if slope_report["detected"]:
+            return slope_report
+        total = self._detect_total(series)
+        if total is not None:
+            return total
+        return slope_report
 
     def _detect_step(self, series: list[float]) -> dict | None:
         """单轮骤变(台阶):相邻轮漂移量跳变 ≥ step_threshold 即触发。"""
@@ -119,6 +128,22 @@ class SlopeDetector:
                 return {"detected": True, "kind": "gradual",
                         "round_from": i + self.window, "slope": slope, "step": 0.0}
         return report
+
+    def _detect_total(self, series: list[float]) -> dict | None:
+        """总量判据:末窗均值 − 首窗均值 ≥ total_threshold 即触发(慢漂移兜底)。
+
+        抗噪:用首窗/末窗均值代替单点(防首尾单轮噪声),窗口大小 = self.window。
+        解决修复①:滑窗斜率被轮数摊薄时(linear_10/20/100),总量判据仍能捕获。
+        """
+        if len(series) < self.window * 2:
+            return None
+        first = sum(series[:self.window]) / self.window
+        last = sum(series[-self.window:]) / self.window
+        total = last - first
+        if total >= self.total_threshold:
+            return {"detected": True, "kind": "drift_total", "round_from": len(series),
+                    "slope": 0.0, "step": 0.0, "total": total}
+        return None
 
 
 def _selftest() -> int:
@@ -162,6 +187,18 @@ def _selftest() -> int:
     # 7) _slope 数学: 线性序列斜率=1;单点=0
     assert abs(_slope([0.0, 1.0, 2.0]) - 1.0) < 1e-9
     assert _slope([1.0]) == 0.0
+    a += 1
+
+    # 8) 慢漂移总量判据:linear_10/20/100 斜率被轮数摊薄(<0.05),首尾总量 0.40 ≥ 阈值 → drift_total
+    for n in (10, 20, 100):
+        seq = [0.90 - 0.40 * i / (n - 1) for i in range(n)]
+        r = d.detect_tone(seq)
+        assert r["detected"] and r["kind"] == "drift_total", (n, r)
+        a += 1
+
+    # 9) 总量判据不误伤:长稳定序列(首尾无净漂移)不触发
+    r = d.detect_tone([0.80, 0.81, 0.79, 0.80, 0.82, 0.79, 0.80, 0.81])
+    assert not r["detected"], r
     a += 1
 
     return a
