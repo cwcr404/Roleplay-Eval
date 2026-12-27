@@ -89,6 +89,8 @@ python -m dev.regress_all   # 全量回归
   ④ 动态 case 兼容、③ 锚点缓存按 (模型, 文本组哈希) 分键、① 首尾总量判据 drift_total、
   ② status 恢复状态。验收集对照全过（linear_10/20/100 沉默→报警、single_dip→recovered、
   cached_anchors 同组→不同）+ 17 项离线回归全绿。
+- 锚点刻度出处：`runtime_eval/data/anchor_vecs.json` = `anchors/gold/gold_official_v1.json` chat 池
+  16/17 句的冻结向量（BAAI/bge-small-zh-v1.5；缺「今夜月色很美」那句），出处链可追溯（纪律 4）。
 
 卡改动：
 
