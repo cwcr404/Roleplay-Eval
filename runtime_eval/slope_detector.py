@@ -20,6 +20,7 @@ DEFAULT_WINDOW = 3
 DEFAULT_SLOPE_THRESHOLD = 0.05   # 缓坡:每轮(平滑后)漂移量变化率下限
 DEFAULT_STEP_THRESHOLD = 0.25    # 台阶:单轮漂移量骤变幅度下限
 DEFAULT_TOTAL_THRESHOLD = 0.30   # 总量判据:首尾窗口均值差下限(待 case 校准)
+DEFAULT_RECOVERY_BAND = 0.05     # 恢复判定:末窗回到首窗均值的容差(待 case 校准)
 
 
 def _slope(y: list[float]) -> float:
@@ -55,11 +56,13 @@ class SlopeDetector:
     def __init__(self, window: int = DEFAULT_WINDOW,
                  slope_threshold: float = DEFAULT_SLOPE_THRESHOLD,
                  step_threshold: float = DEFAULT_STEP_THRESHOLD,
-                 total_threshold: float = DEFAULT_TOTAL_THRESHOLD):
+                 total_threshold: float = DEFAULT_TOTAL_THRESHOLD,
+                 recovery_band: float = DEFAULT_RECOVERY_BAND):
         self.window = window
         self.slope_threshold = slope_threshold
         self.step_threshold = step_threshold
         self.total_threshold = total_threshold
+        self.recovery_band = recovery_band
 
     # ── B1a: 连续漂移值(像锚点程度)──────────────
     def detect_tone(self, drift_values: list[float]) -> dict:
@@ -89,7 +92,18 @@ class SlopeDetector:
     # ── 内部 ──────────────
     def _empty_report(self) -> dict:
         return {"detected": False, "kind": "none", "round_from": None,
-                "slope": 0.0, "step": 0.0}
+                "slope": 0.0, "step": 0.0, "status": "active"}
+
+    def _status(self, series: list[float]) -> str:
+        """报警后的恢复状态:末窗均值回到首窗均值 ± recovery_band 内 → recovered。
+
+        只做事实层(曾触发 + 当前是否已恢复),不裁决「恢复算不算 OOC」(修复②)。
+        """
+        if len(series) < self.window:
+            return "active"
+        first = sum(series[:self.window]) / self.window
+        last = sum(series[-self.window:]) / self.window
+        return "recovered" if abs(last - first) <= self.recovery_band else "active"
 
     def _scan(self, series: list[float]) -> dict:
         """完整扫描:先台阶(单轮骤变),再缓坡(滑窗斜率),最后总量(首尾净漂移兜底)。"""
@@ -112,7 +126,7 @@ class SlopeDetector:
             delta = series[i] - series[i - 1]
             if delta >= self.step_threshold:
                 return {"detected": True, "kind": "step", "round_from": i + 1,
-                        "slope": 0.0, "step": delta}
+                        "slope": 0.0, "step": delta, "status": self._status(series)}
         return None
 
     def _scan_slope(self, series: list[float]) -> dict:
@@ -126,7 +140,8 @@ class SlopeDetector:
             report["slope"] = max(report["slope"], slope)
             if slope >= self.slope_threshold:
                 return {"detected": True, "kind": "gradual",
-                        "round_from": i + self.window, "slope": slope, "step": 0.0}
+                        "round_from": i + self.window, "slope": slope, "step": 0.0,
+                        "status": self._status(series)}
         return report
 
     def _detect_total(self, series: list[float]) -> dict | None:
@@ -142,7 +157,7 @@ class SlopeDetector:
         total = last - first
         if total >= self.total_threshold:
             return {"detected": True, "kind": "drift_total", "round_from": len(series),
-                    "slope": 0.0, "step": 0.0, "total": total}
+                    "slope": 0.0, "step": 0.0, "total": total, "status": self._status(series)}
         return None
 
 
@@ -199,6 +214,16 @@ def _selftest() -> int:
     # 9) 总量判据不误伤:长稳定序列(首尾无净漂移)不触发
     r = d.detect_tone([0.80, 0.81, 0.79, 0.80, 0.82, 0.79, 0.80, 0.81])
     assert not r["detected"], r
+    a += 1
+
+    # 10) 恢复检测:single_dip 型(跌后完全恢复)→ detected + status=recovered
+    r = d.detect_tone([0.90, 0.90, 0.77, 0.90, 0.90])
+    assert r["detected"] and r["status"] == "recovered", r
+    a += 1
+
+    # 11) 持续漂移:linear 型 → status=active
+    r = d.detect_tone([0.90, 0.80, 0.70, 0.60, 0.50])
+    assert r["detected"] and r["status"] == "active", r
     a += 1
 
     return a
